@@ -107,6 +107,13 @@ final class GammaTableTests: XCTestCase {
         XCTAssertTrue(t.g.allSatisfy { $0 == 0 } && t.b.allSatisfy { $0 == 0 })
     }
 
+    func testNeutralRestoresInsteadOfWriting() {
+        XCTAssertTrue(GammaTable.isNeutral(kelvin: 6500, dim: 1, darkroom: false))
+        XCTAssertFalse(GammaTable.isNeutral(kelvin: 6400, dim: 1, darkroom: false))
+        XCTAssertFalse(GammaTable.isNeutral(kelvin: 6500, dim: 0.8, darkroom: false))
+        XCTAssertFalse(GammaTable.isNeutral(kelvin: 6500, dim: 1, darkroom: true))
+    }
+
     func testMatches() {
         XCTAssertTrue(GammaTable(kelvin: 3400).matches(GammaTable(kelvin: 3405)))
         XCTAssertFalse(GammaTable(kelvin: 3400).matches(GammaTable(kelvin: 6500)))

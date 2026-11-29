@@ -38,6 +38,8 @@ final class DuskBar: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNoti
     private var weatherTimer: DispatchSourceTimer?
     private var reconfigWork: DispatchWorkItem?
     private var conflict = false
+    private var terminating = false
+    private var asleep = false
     private var notice: String?
     private var hotkeys: [EventHotKeyRef?] = []
 
@@ -99,6 +101,10 @@ final class DuskBar: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNoti
     }
 
     func applicationDidFinishLaunching(_: Notification) {
+        // A second copy would fight the first and leave its table behind when either quits.
+        let me = ProcessInfo.processInfo.processIdentifier
+        if NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+            .contains(where: { $0.processIdentifier != me }) { exit(0) }
         settings = load("settings") ?? importFlux()
         let savedBase = defaults.dictionary(forKey: "backlightBase") as? [String: Float] ?? [:]
         backlightBase = Dictionary(uniqueKeysWithValues: savedBase.compactMap { k, v in UInt32(k).map { ($0, v) } })
@@ -120,6 +126,10 @@ final class DuskBar: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNoti
     }
 
     func applicationWillTerminate(_: Notification) {
+        terminating = true
+        CGDisplayRemoveReconfigurationCallback(Self.reconfigured, Unmanaged.passUnretained(self).toOpaque())
+        [fade, tick, sensorTimer, weatherTimer].forEach { $0?.cancel() }
+        reconfigWork?.cancel()
         displays.restore()
         restoreBacklight()
         restoreKeyboard()
@@ -144,7 +154,14 @@ final class DuskBar: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNoti
             self?.woke()
             self?.restartSensors()
         }
+        ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            asleep = true
+            fade?.cancel()
+            displays.restore()
+        }
         ws.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.fade?.cancel()
             self?.sensorTimer?.cancel()
             self?.sensorTimer = nil
         }
@@ -162,14 +179,17 @@ final class DuskBar: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNoti
             guard let self else { return }
             if Date().timeIntervalSince(darkModeSetAt ?? .distantPast) > 5 { darkModeManualAt = Date() }
         }
-        CGDisplayRegisterReconfigurationCallback({ _, flags, context in
-            guard !flags.contains(.beginConfigurationFlag), let context else { return }
-            let app = Unmanaged<DuskBar>.fromOpaque(context).takeUnretainedValue()
-            DispatchQueue.main.async { app.displaysChanged() }
-        }, Unmanaged.passUnretained(self).toOpaque())
+        CGDisplayRegisterReconfigurationCallback(Self.reconfigured, Unmanaged.passUnretained(self).toOpaque())
+    }
+
+    private static let reconfigured: CGDisplayReconfigurationCallBack = { _, flags, context in
+        guard !flags.contains(.beginConfigurationFlag), let context else { return }
+        let app = Unmanaged<DuskBar>.fromOpaque(context).takeUnretainedValue()
+        DispatchQueue.main.async { app.displaysChanged() }
     }
 
     private func woke() {
+        asleep = false
         if place.0.timeZone != nil, place.0.timeZone != TimeZone.current.identifier { timeZoneChanged() }
         displays.invalidate()
         refresh(fade: 0)
@@ -256,7 +276,12 @@ final class DuskBar: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNoti
     }
 
     private func write(_ kelvin: Double, _ dim: Double) {
-        displays.apply(GammaTable(kelvin: kelvin, dim: dim, darkroom: darkroom))
+        guard !terminating, !asleep else { return }
+        if GammaTable.isNeutral(kelvin: kelvin, dim: dim, darkroom: darkroom) {
+            if gammaWritten { displays.restore() }
+        } else {
+            displays.apply(GammaTable(kelvin: kelvin, dim: dim, darkroom: darkroom))
+        }
         applied = (kelvin, dim)
         appliedDarkroom = darkroom
     }
@@ -861,7 +886,10 @@ final class DuskBar: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNoti
 
 var signalSources: [DispatchSourceSignal] = []
 
-// Restore the display on SIGTERM/SIGINT too; macOS already resets gamma when the process dies.
+// Paths that skip applicationWillTerminate (exit() from logout or elsewhere) still hand the display back.
+atexit { if gammaWritten { CGDisplayRestoreColorSyncSettings() } }
+
+// SIGTERM/SIGINT go through terminate so the display is restored before exit.
 for sig in [SIGTERM, SIGINT] {
     signal(sig, SIG_IGN)
     let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)

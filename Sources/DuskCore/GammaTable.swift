@@ -18,6 +18,11 @@ struct GammaTable: Equatable {
         }
     }
 
+    /// Neutral output: hand the display back to ColorSync instead of writing a flat table that pins the profile.
+    static func isNeutral(kelvin: Double, dim: Double, darkroom: Bool) -> Bool {
+        !darkroom && kelvin >= 6500 && dim >= 0.999
+    }
+
     init(r: [Float], g: [Float], b: [Float]) {
         self.r = r; self.g = g; self.b = b
     }
