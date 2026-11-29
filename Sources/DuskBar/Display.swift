@@ -1,5 +1,8 @@
 import AppKit
 
+/// Read by the atexit hook, which cannot capture state.
+var gammaWritten = false
+
 final class Displays {
     private(set) var written: [CGDirectDisplayID: GammaTable] = [:]
     private(set) var unsupported: Set<CGDirectDisplayID> = []
@@ -17,6 +20,7 @@ final class Displays {
             if written[id] == table { continue }
             if CGSetDisplayTransferByTable(id, UInt32(GammaTable.size), table.r, table.g, table.b) == .success {
                 written[id] = table
+                gammaWritten = true
                 unsupported.remove(id)
             } else {
                 unsupported.insert(id)
@@ -37,6 +41,7 @@ final class Displays {
     func restore() {
         CGDisplayRestoreColorSyncSettings()
         written.removeAll()
+        gammaWritten = false
     }
 
     static func name(_ id: CGDirectDisplayID) -> String {
